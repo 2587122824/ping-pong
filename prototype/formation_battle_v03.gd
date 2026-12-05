@@ -14,7 +14,8 @@ const STAMINA_MAX := 100
 const START_STAMINA := 100
 const REGEN_INTERVAL := 1.0
 const REGEN_AMOUNT := 6
-const ENEMY_REGEN_AMOUNT := 1
+# V0.4 第一步（REVIEW §2.1 方案 A）：敌方经济拉近，回复 5/s（玩家 6/s），开局体力与玩家一致 100
+const ENEMY_REGEN_AMOUNT := 5
 const HAND_SIZE := 5
 const BOMB_TIMER := 7.0
 const BOMB_TIMER_HIGH := 5.5
@@ -28,7 +29,7 @@ const ENEMY_DEPLOY_INTERVAL := 2.4
 # 终盘高压期（50s 后）：回复小幅提升、炸弹定时加快
 const HIGH_PRESSURE_TIME := 50.0
 const REGEN_AMOUNT_HIGH := 7
-const ENEMY_REGEN_HIGH := 2
+const ENEMY_REGEN_HIGH := 6
 # 主动换阵覆盖：返还被替换单位费用的比例
 const SWAP_REFUND := 0.25
 # 炸弹冲击波：震掉受击方前排（近台）单位的出手次数
@@ -154,7 +155,10 @@ var speed_multiplier := 1.0
 var player_hp := PLAYER_MAX_HP
 var enemy_hp := 110
 var player_stamina := START_STAMINA
-var enemy_stamina := 40
+var enemy_stamina := START_STAMINA
+# V0.4 探针统计：局内克制命中 / 借力反拉触发次数（验收：每局合计 ≥10）
+var counter_hits := 0
+var reflect_hits := 0
 var battle_time := 0.0
 var end_reason := ""
 
@@ -283,7 +287,7 @@ func restart() -> void:
 	player_hp = PLAYER_MAX_HP
 	enemy_hp = int(LEVELS[level_id]["hp"])
 	player_stamina = START_STAMINA
-	enemy_stamina = 40
+	enemy_stamina = START_STAMINA
 	end_reason = ""
 	selected_card = -1
 	feedback = ""
@@ -292,6 +296,8 @@ func restart() -> void:
 	log_lines.clear()
 	exits = {"player": 0, "enemy": 0}
 	stamina_timer = 0.0
+	counter_hits = 0
+	reflect_hits = 0
 	enemy_deploy_timer = ENEMY_DEPLOY_INTERVAL
 	lane_push = [0.0, 0.0, 0.0]
 	for f in floaters:
@@ -850,6 +856,7 @@ func _press(unit, target) -> void:
 		var table: Dictionary = COUNTER[unit.type]
 		mult = float(table.get(String(target.type), 1.0))
 		if mult > 1.0:
+			counter_hits += 1
 			_log("%s 克制 %s（推力 x%.1f）" % [unit.name, target.name, mult])
 		# 克制压制（设计 §4.1）：明显克制命中时——非控台削出手次数；
 		# 控台不再免疫，改为缩短 1.5s 持续时间
@@ -979,6 +986,7 @@ func _reflect(unit, target, push: float) -> float:
 		_spawn_floater(_unit_world(target), "反击链", "#ff8fa3")
 		_play_sfx("combo")
 	_push(target.side, int(unit.lane), back)
+	reflect_hits += 1
 	_play_sfx("reflect")
 	target.actions = int(target.actions) - 1
 	_log("%s 借力反推 %.1f 格" % [target.name, back])

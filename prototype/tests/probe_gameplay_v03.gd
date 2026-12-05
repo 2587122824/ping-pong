@@ -27,7 +27,7 @@ func _run() -> void:
 		var level: String = LEVELS[level_index]
 		var agg := {"pu": 0.0, "eu": 0.0, "empty_both": 0, "samples": 0,
 			"p_st": 0.0, "e_st": 0.0, "max_enemy": 0.0, "max_player": 0.0,
-			"p_hp": 0, "e_hp": 0, "wins": 0}
+			"p_hp": 0, "e_hp": 0, "wins": 0, "ch": 0, "rh": 0}
 		for run_index in range(RUNS):
 			seed(900000 + level_index * 100 + run_index)
 			battle.level_id = level
@@ -54,6 +54,8 @@ func _run() -> void:
 				steps += 1
 			if String(battle.phase) == "won":
 				agg["wins"] += 1
+			agg["ch"] += int(battle.counter_hits)
+			agg["rh"] += int(battle.reflect_hits)
 			agg["p_hp"] += maxi(0, battle.player_hp)
 			agg["e_hp"] += maxi(0, battle.enemy_hp)
 		var n: int = int(agg["samples"])
@@ -65,6 +67,8 @@ func _run() -> void:
 			agg["eu"] / n, 100.0 * agg["eu"] / n / SLOTS])
 		print("  双方皆空的时间片占比 %.0f%%" % [100.0 * agg["empty_both"] / n])
 		print("  体力均水位 P=%.0f E=%.0f" % [agg["p_st"] / n, agg["e_st"] / n])
+		print("  均每局 克制命中 %d 次 / 借力反拉 %d 次（合计目标 ≥10）" % [
+			int(agg["ch"] / RUNS), int(agg["rh"] / RUNS)])
 		print("  炸弹最深推到敌半场 %.1f / 我方半场 %.1f（满格 %.0f）" % [
 			agg["max_enemy"], agg["max_player"], battle.BOMB_RANGE])
 

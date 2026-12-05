@@ -10,6 +10,7 @@
 - [产品决策记录](docs/DECISION_LOG.md)
 - [未来文明模拟 v0.1](docs/FUTURE_WORLD_SIMULATION_V0_1.md)
 - [项目交接状态](docs/HANDOFF_CONTEXT.md)
+- [布阵战斗 V0.3 核心玩法诊断（候选）](docs/FORMATION_BATTLE_V0_3_REVIEW.md)
 
 ## 当前原型
 
