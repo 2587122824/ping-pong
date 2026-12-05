@@ -1471,9 +1471,10 @@ func _build_world() -> void:
 	world.add_child(sun)
 
 	battle_camera = Camera3D.new()
-	battle_camera.fov = 40.0
+	battle_camera.fov = 42.0
 	world.add_child(battle_camera)
-	battle_camera.look_at_from_position(Vector3(0.0, 7.5, 0.8), Vector3.ZERO, Vector3.UP)
+	# 2.5D 斜视角：站在玩家一侧（−X）抬高，沿纵深（+X）看向棋盘中心，三路在画面上左右并排，类似 PvZ / 主流卡牌游戏
+	battle_camera.look_at_from_position(Vector3(0.0, 6.2, 4.6), Vector3(0.0, 0.0, 0.0), Vector3.UP)
 	battle_camera.current = true
 
 	# 台面底座外框（深色木托）
