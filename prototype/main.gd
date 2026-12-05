@@ -79,6 +79,7 @@ var battle_animation_layer: Control
 var battle_end_button: Button
 var battle_opponent: Node3D
 var formation_battle
+var rally_battle
 var level_select_panel: Panel
 var level_select_summary: Label
 var level_select_buttons: Dictionary = {}
@@ -285,9 +286,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_close_formation_battle()
 			elif not _is_modal_open():
 				_open_formation_battle()
+		elif event.keycode == KEY_F3:
+			if rally_battle != null and rally_battle.visible:
+				_close_rally_battle()
+			elif not _is_modal_open():
+				_open_rally_battle()
 		elif event.keycode == KEY_ESCAPE:
 			if formation_battle != null and formation_battle.visible:
 				_close_formation_battle()
+			elif rally_battle != null and rally_battle.visible:
+				_close_rally_battle()
 			elif battle_panel != null and battle_panel.visible:
 				_close_battle()
 			elif level_select_panel != null and level_select_panel.visible:
@@ -588,6 +596,14 @@ func _setup_ui() -> void:
 	formation_button.add_theme_font_size_override("font_size", 16)
 	formation_button.pressed.connect(_open_formation_battle)
 	economy_hud.add_child(formation_button)
+
+	var rally_button := Button.new()
+	rally_button.position = Vector2(16, 512)
+	rally_button.size = Vector2(318, 42)
+	rally_button.text = "回合球验证  [F3]"
+	rally_button.add_theme_font_size_override("font_size", 16)
+	rally_button.pressed.connect(_open_rally_battle)
+	economy_hud.add_child(rally_button)
 
 	shop_panel = Panel.new()
 	shop_panel.position = Vector2(60, 150)
@@ -1661,14 +1677,46 @@ func _close_formation_battle() -> void:
 	if interaction_hint != null:
 		interaction_hint.visible = true
 
+func _open_rally_battle() -> void:
+	if rally_battle != null and is_instance_valid(rally_battle):
+		rally_battle.visible = true
+		return
+	var scene = load("res://rally_v01.tscn")
+	if scene == null:
+		interaction_hint.text = "无法载入回合球验证原型"
+		return
+	if player_status_hud != null:
+		player_status_hud.visible = false
+	if economy_hud != null:
+		economy_hud.visible = false
+	if interaction_hint != null:
+		interaction_hint.visible = false
+	_set_world_visible(false)
+	rally_battle = scene.instantiate()
+	add_child(rally_battle)
+
+func _close_rally_battle() -> void:
+	if rally_battle != null and is_instance_valid(rally_battle):
+		rally_battle.queue_free()
+	rally_battle = null
+	_set_world_visible(true)
+	if camera != null:
+		camera.current = true
+	if player_status_hud != null:
+		player_status_hud.visible = true
+	if economy_hud != null:
+		economy_hud.visible = true
+	if interaction_hint != null:
+		interaction_hint.visible = true
+
 # 布阵场景自带独立相机/环境/棋盘；开关时统一显隐探索世界的 3D 子节点
 func _set_world_visible(visible: bool) -> void:
 	for child in get_children():
-		if child is Node3D and child != formation_battle:
+		if child is Node3D and child != formation_battle and child != rally_battle:
 			child.visible = visible
 
 func _is_modal_open() -> bool:
-	return (dialogue_panel != null and dialogue_panel.visible) or (shop_panel != null and shop_panel.visible) or (battle_panel != null and battle_panel.visible) or (level_select_panel != null and level_select_panel.visible) or (deck_view_panel != null and deck_view_panel.visible) or (codex_panel != null and codex_panel.visible) or (equipment_panel != null and equipment_panel.visible) or (talent_panel != null and talent_panel.visible) or (formation_battle != null and formation_battle.visible)
+	return (dialogue_panel != null and dialogue_panel.visible) or (shop_panel != null and shop_panel.visible) or (battle_panel != null and battle_panel.visible) or (level_select_panel != null and level_select_panel.visible) or (deck_view_panel != null and deck_view_panel.visible) or (codex_panel != null and codex_panel.visible) or (equipment_panel != null and equipment_panel.visible) or (talent_panel != null and talent_panel.visible) or (formation_battle != null and formation_battle.visible) or (rally_battle != null and rally_battle.visible)
 
 func _enter_gate() -> void:
 	var error := get_tree().change_scene_to_file("res://TransitRoom.tscn")
