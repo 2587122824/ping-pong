@@ -40,14 +40,14 @@ const COUNTER := {
 	"counter": {"fast": 1.2, "spin": 1.4, "control": 1.1, "counter": 1.0}
 }
 
-# 单路验证用 6 张牌：每张只保留一个关键词
+# 单路验证用 6 张牌：每张只保留一个关键词；depth = 回球打到对方哪一排
 const CARDS := {
 	"serve": {"name": "转不转发球", "type": "control", "zone": "far", "keyword": "发球", "actions": 5, "depth": "far"},
 	"short": {"name": "摆短", "type": "control", "zone": "near", "keyword": "短球", "actions": 5, "depth": "near"},
 	"long": {"name": "劈长", "type": "control", "zone": "far", "keyword": "长球", "actions": 5, "depth": "far"},
 	"loop": {"name": "前冲弧圈", "type": "spin", "zone": "mid", "keyword": "压制", "actions": 5, "depth": "mid"},
-	"fast": {"name": "正手快攻", "type": "fast", "zone": "near", "keyword": "抢攻", "actions": 5, "depth": "mid"},
-	"smash": {"name": "正手扣杀", "type": "counter", "zone": "mid", "keyword": "终结", "actions": 1, "depth": "mid", "finisher": true}
+	"fast": {"name": "正手快攻", "type": "fast", "zone": "near", "keyword": "抢攻", "actions": 5, "depth": "near"},
+	"smash": {"name": "正手扣杀", "type": "counter", "zone": "mid", "keyword": "终结", "actions": 1, "depth": "far", "finisher": true}
 }
 const HAND_ORDER := ["fast", "short", "long", "loop", "serve", "smash"]
 
@@ -176,7 +176,7 @@ func _deploy(card_id: String, side: String, row: int) -> void:
 func _serve() -> void:
 	ball_side = "enemy"
 	ball_quality = "normal"
-	ball_depth = "mid"
+	ball_depth = "far"
 	ball_last_type = "serve"
 
 
@@ -247,9 +247,11 @@ func _resolve_hit(side: String, unit: Dictionary, card_id: String) -> void:
 	unit["actions"] = int(unit["actions"]) - 1
 	_exit_if_empty(unit)
 
+	# 落点按近→中→远轮转，调动对方不同站位，避免球一直锁在同一排
+	var recv_idx := _depth_row(ball_depth)
+	ball_depth = ROW_KEYS[(recv_idx + 1) % ROWS]
 	ball_side = opp
 	ball_quality = new_quality
-	ball_depth = String(c["depth"])
 	ball_last_type = ctype
 	exchanges += 1
 	last_word = word
