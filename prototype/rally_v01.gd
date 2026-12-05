@@ -94,6 +94,7 @@ var ball_material: StandardMaterial3D
 var bomb_node: MeshInstance3D
 var tokens := {"player": [null, null, null], "enemy": [null, null, null]}
 var token_labels := {"player": [null, null, null], "enemy": [null, null, null]}
+var slots := {"player": [null, null, null], "enemy": [null, null, null]}
 var floaters: Array = []
 var status_label: Label
 var log_label: Label
@@ -102,7 +103,14 @@ var hand_buttons: Dictionary = {}
 var hand_bar: HBoxContainer
 var action_bar: HBoxContainer
 var action_buttons: Array[Button] = []
+var result_panel: PanelContainer
+var result_label: Label
+var result_button: Button
+var bomb_ticks: Array[MeshInstance3D] = []
 var bomb_vis_x := 0.0
+# 合成音效缓存 kind -> AudioStreamWAV；播放节点 kind -> AudioStreamPlayer
+var sfx_cache: Dictionary = {}
+var sfx_players: Dictionary = {}
 # 球飞行补间
 var ball_from := Vector3.ZERO
 var ball_to := Vector3.ZERO
@@ -134,6 +142,7 @@ func restart() -> void:
 	active_side = ""
 	active_row = -1
 	active_timer = 0.0
+	bomb_vis_x = 0.0
 	for side in ["player", "enemy"]:
 		for row in range(ROWS):
 			board[side][row] = null
@@ -141,6 +150,8 @@ func restart() -> void:
 	_serve()
 	_add_log("布置我方阵容，摆好后点「开始对打」", Color("#e2e8f0"))
 	if ui_enabled:
+		if result_panel != null:
+			result_panel.visible = false
 		_refresh()
 
 
@@ -224,6 +235,7 @@ func _resolve_hit(side: String, unit: Dictionary, card_id: String) -> void:
 		last_word = "得分！一板打死"
 		_add_log("%s %s 一板打死！推炸弹 2 格" % [_side_text(side), String(c["name"])], WORD_COLORS["得分"])
 		_floater(_slot_pos(opp, int(unit["row"])), last_word, WORD_COLORS["得分"])
+		_play_sfx("score")
 		_after_point()
 		_exit_if_empty(unit)
 		return
@@ -255,6 +267,7 @@ func _resolve_hit(side: String, unit: Dictionary, card_id: String) -> void:
 	ball_last_type = ctype
 	exchanges += 1
 	last_word = word
+	_play_sfx("hit")
 	# 流水：我方 弧圈 压制 → 敌方 接
 	var opp_unit = _find_receiver(opp)
 	var opp_name := String(opp_unit["name"]) if opp_unit != null else "空台"
@@ -284,6 +297,7 @@ func _drop_point(side: String, reason := "空路失守") -> void:
 	last_word = reason
 	_add_log("%s %s，炸弹推 1 格" % [_side_text(side), reason], WORD_COLORS["失守"])
 	_floater(_slot_pos(side, _depth_row(ball_depth)), "失守", WORD_COLORS["失守"])
+	_play_sfx("drop")
 	_after_point()
 
 
@@ -299,9 +313,11 @@ func _check_baseline() -> void:
 	if bomb_pos <= BOMB_MIN:
 		phase = "lost"
 		end_reason = "我方底线被突破"
+		_play_sfx("lose")
 	elif bomb_pos >= BOMB_MAX:
 		phase = "won"
 		end_reason = "敌方底线被突破"
+		_play_sfx("win")
 
 
 func _after_point() -> void:
@@ -316,6 +332,16 @@ func _exit_if_empty(unit: Dictionary) -> void:
 
 func _side_text(side: String) -> String:
 	return "我方" if side == "player" else "敌方"
+
+
+# 预判：该排单位接当前来球的克制结果（占优 / 被动 / 均势）
+func _predict_word(unit: Dictionary) -> String:
+	var mult := float(COUNTER[String(unit["type"])].get(ball_last_type, 1.0))
+	if mult >= 1.25:
+		return "占优"
+	if mult <= 0.8:
+		return "被动"
+	return "均势"
 
 
 func _add_log(text: String, color: Color) -> void:
@@ -372,6 +398,18 @@ func _build_world() -> void:
 			slot.material_override = _material(Color("#2b3a4d") if zone == "mid" else Color("#243040"))
 			slot.position = _slot_pos(side, row)
 			world.add_child(slot)
+			slots[side][row] = slot
+
+	# 炸弹刻度（-3 .. +3）
+	for g in range(BOMB_MIN, BOMB_MAX + 1):
+		var tick := MeshInstance3D.new()
+		var tbox := BoxMesh.new()
+		tbox.size = Vector3(0.05, 0.05, 0.5)
+		tick.mesh = tbox
+		tick.material_override = _material(Color("#334155"))
+		tick.position = Vector3(_bomb_x(g), -0.1, 0.0)
+		world.add_child(tick)
+		bomb_ticks.append(tick)
 
 	# 球
 	ball_node = MeshInstance3D.new()
@@ -421,9 +459,9 @@ func _build_ui() -> void:
 	for card_id in HAND_ORDER:
 		var c: Dictionary = CARDS[card_id]
 		var btn := Button.new()
-		btn.text = "%s·%s" % [String(c["keyword"]), String(c["name"])]
-		btn.custom_minimum_size = Vector2(150, 44)
-		btn.add_theme_font_size_override("font_size", 14)
+		btn.text = "%s·%s〔%s〕" % [String(c["keyword"]), String(c["name"]), ROW_NAMES[String(c["zone"])]]
+		btn.custom_minimum_size = Vector2(138, 44)
+		btn.add_theme_font_size_override("font_size", 13)
 		btn.pressed.connect(_on_hand_card.bind(String(card_id)))
 		hand_bar.add_child(btn)
 		hand_buttons[String(card_id)] = btn
@@ -456,6 +494,27 @@ func _build_ui() -> void:
 	start_button.pressed.connect(_start_battle)
 	layer.add_child(start_button)
 
+	# 终局结算面板（默认隐藏）
+	result_panel = PanelContainer.new()
+	result_panel.position = Vector2(430, 250)
+	result_panel.custom_minimum_size = Vector2(420, 220)
+	var result_box := VBoxContainer.new()
+	result_box.add_theme_constant_override("separation", 18)
+	result_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	result_panel.add_child(result_box)
+	result_label = Label.new()
+	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	result_label.add_theme_font_size_override("font_size", 28)
+	result_box.add_child(result_label)
+	result_button = Button.new()
+	result_button.text = "再来一局"
+	result_button.custom_minimum_size = Vector2(160, 44)
+	result_button.add_theme_font_size_override("font_size", 16)
+	result_button.pressed.connect(restart)
+	result_box.add_child(result_button)
+	layer.add_child(result_panel)
+	result_panel.visible = false
+
 
 func _on_hand_card(card_id: String) -> void:
 	if phase != "deploy":
@@ -465,6 +524,7 @@ func _on_hand_card(card_id: String) -> void:
 	var row := ROW_KEYS.find(String(c["zone"]))
 	_deploy(card_id, "player", row)
 	_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
+	_play_sfx("deploy")
 	_refresh()
 
 
@@ -494,6 +554,10 @@ func _player_play_row(row: int) -> void:
 func _slot_pos(side: String, row: int) -> Vector3:
 	var sign := -1.0 if side == "player" else 1.0
 	return Vector3(sign * float(ROW_X[ROW_KEYS[row]]), 0.06, 0.0)
+
+
+func _bomb_x(grid: int) -> float:
+	return float(grid) / float(BOMB_MAX) * 2.4
 
 
 func _material(color: Color, emissive := false) -> StandardMaterial3D:
@@ -545,6 +609,20 @@ func _refresh() -> void:
 			label.position = _slot_pos(side, row) + Vector3(0.0, 0.78, 0.0)
 			label.text = "%s·%s" % [String(unit["keyword"]), int(unit["actions"])]
 			label.modulate = TYPE_COLORS[String(unit["type"])]
+
+	# 来球落点排槽位高亮（我方待接排）
+	var recv_row := _depth_row(ball_depth)
+	var my_turn := phase == "battle" and ball_side == "player"
+	for side in ["player", "enemy"]:
+		for row in range(ROWS):
+			var slot: MeshInstance3D = slots[side][row]
+			if slot == null:
+				continue
+			var hot: bool = side == "player" and my_turn and row == recv_row
+			var base := Color("#2b3a4d") if ROW_KEYS[row] == "mid" else Color("#243040")
+			var sm := _material(Color("#fbbf24") if hot else base, hot)
+			sm.emission_energy_multiplier = 0.35 if hot else 0.0
+			slot.material_override = sm
 	if status_label != null:
 		var q_text := {"normal": "相持球", "pressed": "压制球", "chance": "机会球"}
 		if phase == "deploy":
@@ -563,17 +641,25 @@ func _refresh() -> void:
 			lines.append(rally_log[i])
 		log_label.text = "\n".join(lines)
 
-	# 阶段化底部栏：布阵用手牌栏；对局用三排单位操作栏
+	# 终局结算面板
+	if result_panel != null:
+		var ended := phase == "won" or phase == "lost"
+		result_panel.visible = ended
+		if ended:
+			var title := "胜利！" if phase == "won" else "失利"
+			result_label.text = "%s\n回合 %d ｜ 击杀 %d ｜ 失守 %d" % [title, exchanges, kills, drops]
+			result_label.modulate = WORD_COLORS["得分"] if phase == "won" else WORD_COLORS["失守"]
+
+	# 阶段化底部栏：布阵用手牌栏；对局用三排单位操作栏；终局全部收起
 	var in_deploy := phase == "deploy"
+	var ended := phase == "won" or phase == "lost"
 	if hand_bar != null:
 		hand_bar.visible = in_deploy
 	if action_bar != null:
-		action_bar.visible = not in_deploy
+		action_bar.visible = not in_deploy and not ended
 	if start_button != null:
 		start_button.visible = in_deploy
 
-	var recv_row := _depth_row(ball_depth)
-	var my_turn := phase == "battle" and ball_side == "player"
 	for row in range(ROWS):
 		if row >= action_buttons.size():
 			continue
@@ -587,7 +673,8 @@ func _refresh() -> void:
 			continue
 		var c: Dictionary = CARDS[String(unit["card"])]
 		var is_target: bool = row == recv_row
-		ab.text = "%s｜%s·%d" % [ROW_NAMES[ROW_KEYS[row]], String(unit["keyword"]), int(unit["actions"])]
+		var predict := _predict_word(unit)
+		ab.text = "%s｜%s·%d ·%s" % [ROW_NAMES[ROW_KEYS[row]], String(unit["keyword"]), int(unit["actions"]), predict]
 		var no_actions := int(unit["actions"]) <= 0
 		var finisher_blocked := bool(c.get("finisher", false)) and ball_quality != "chance"
 		ab.disabled = not my_turn or not is_target or no_actions or finisher_blocked
@@ -639,7 +726,7 @@ func _process(delta: float) -> void:
 		ball_material.emission = ball_col
 
 	# 炸弹滑向离散格
-	bomb_vis_x = move_toward(bomb_vis_x, float(bomb_pos), delta * 4.0)
+	bomb_vis_x = move_toward(bomb_vis_x, _bomb_x(bomb_pos), delta * 4.0)
 	if bomb_node != null:
 		bomb_node.position = Vector3(bomb_vis_x, 0.3, 0.0)
 
@@ -663,3 +750,104 @@ func _process(delta: float) -> void:
 func state_text() -> String:
 	return "phase=%s bomb=%d exchanges=%d kills=%d drops=%d last=%s" % [
 		phase, bomb_pos, exchanges, kills, drops, last_word]
+
+
+# ---------------------------------------------------------------- 合成音效（无外部音频文件）
+func _play_sfx(kind: String) -> void:
+	if not ui_enabled:
+		return
+	var player: AudioStreamPlayer
+	if sfx_players.has(kind):
+		player = sfx_players[kind]
+	else:
+		player = AudioStreamPlayer.new()
+		add_child(player)
+		sfx_players[kind] = player
+	if player.playing:
+		player.stop()
+	player.stream = _sfx_stream(kind)
+	player.play()
+
+
+func _sfx_stream(kind: String) -> AudioStreamWAV:
+	if sfx_cache.has(kind):
+		return sfx_cache[kind]
+	var rate := 22050
+	var samples: Array = []
+	match kind:
+		"deploy": samples = _sfx_tone(660.0, 0.06, 0.2, "square")
+		"hit": samples = _sfx_hit(0.09)
+		"score": samples = _sfx_tone(523.0, 0.07, 0.22, "sine") + _sfx_tone(784.0, 0.11, 0.22, "sine")
+		"drop": samples = _sfx_tone(180.0, 0.14, 0.24, "square")
+		"win": samples = _sfx_win()
+		"lose": samples = _sfx_lose()
+	var n := samples.size()
+	if n > 0:
+		var attack := mini(int(rate * 0.006), n / 2)
+		var release := mini(int(rate * 0.012), n / 2)
+		for i in range(n):
+			var f := 1.0
+			if attack > 0 and i < attack:
+				f *= float(i + 1) / float(attack)
+			if release > 0 and i >= n - release:
+				f *= float(n - i) / float(release)
+			samples[i] = float(samples[i]) * f
+	var bytes := PackedByteArray()
+	for s in samples:
+		var fv := clampf(float(s), -1.0, 1.0)
+		var v := clampi(int(round(fv * 32767.0)), -32768, 32767)
+		bytes.append(v & 0xff)
+		bytes.append((v >> 8) & 0xff)
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.data = bytes
+	sfx_cache[kind] = stream
+	return stream
+
+
+func _sfx_tone(freq: float, dur: float, vol: float, wave: String) -> Array:
+	var rate := 22050
+	var n := int(rate * dur)
+	var out: Array = []
+	for i in range(n):
+		var t := float(i) / rate
+		var env := exp(-t * 18.0)
+		var v := 0.0
+		match wave:
+			"sine": v = sin(TAU * freq * t)
+			"square": v = 1.0 if fmod(TAU * freq * t, TAU) < PI else -1.0
+			_: v = sin(TAU * freq * t)
+		out.append(v * vol * env)
+	return out
+
+
+func _sfx_hit(dur: float) -> Array:
+	var rate := 22050
+	var n := int(rate * dur)
+	var out: Array = []
+	var smoothed := 0.0
+	for i in range(n):
+		var t := float(i) / rate
+		var env := exp(-t * 22.0)
+		var raw := randf() * 2.0 - 1.0
+		smoothed = lerpf(smoothed, raw, 0.35)
+		var thump := sin(TAU * 180.0 * t) * 0.5
+		out.append((smoothed * 0.5 + thump) * 0.3 * env)
+	return out
+
+
+func _sfx_win() -> Array:
+	var out: Array = _sfx_tone(523.25, 0.12, 0.22, "sine")
+	out += _sfx_tone(659.25, 0.12, 0.22, "sine")
+	out += _sfx_tone(783.99, 0.12, 0.22, "sine")
+	out += _sfx_tone(1046.5, 0.32, 0.24, "sine")
+	return out
+
+
+func _sfx_lose() -> Array:
+	var out: Array = _sfx_tone(392.0, 0.14, 0.2, "sine")
+	out += _sfx_tone(329.63, 0.14, 0.2, "sine")
+	out += _sfx_tone(261.63, 0.3, 0.2, "sine")
+	return out
