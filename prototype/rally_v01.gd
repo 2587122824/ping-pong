@@ -13,14 +13,23 @@ const ROW_X := {"near": 0.95, "mid": 1.85, "far": 2.75}
 
 const BOMB_MIN := -3
 const BOMB_MAX := 3
-const RALLY_INTERVAL := 0.8
-const MAX_SECONDS := 90.0
+const RALLY_INTERVAL := 0.9
+const BALL_FLIGHT := 0.45
+const MAX_LOG := 8
 
 const TYPE_COLORS := {
 	"fast": Color("#fb923c"),
 	"spin": Color("#f472b6"),
 	"control": Color("#34d399"),
 	"counter": Color("#60a5fa")
+}
+const WORD_COLORS := {
+	"压制": Color("#4cc9f0"),
+	"勉强": Color("#ff8fa3"),
+	"机会球": Color("#ff8fa3"),
+	"相持": Color("#94a3b8"),
+	"得分": Color("#fbbf24"),
+	"失守": Color("#ef4444")
 }
 
 # 攻方类型 → 守方类型：>1.25 克制，<0.8 被反制，其余相持
@@ -33,13 +42,14 @@ const COUNTER := {
 
 # 单路验证用 6 张牌：每张只保留一个关键词
 const CARDS := {
-	"serve": {"name": "转不转发球", "type": "control", "zone": "far", "keyword": "发球", "actions": 3, "depth": "far"},
-	"short": {"name": "摆短", "type": "control", "zone": "near", "keyword": "短球", "actions": 3, "depth": "near"},
-	"long": {"name": "劈长", "type": "control", "zone": "far", "keyword": "长球", "actions": 3, "depth": "far"},
-	"loop": {"name": "前冲弧圈", "type": "spin", "zone": "mid", "keyword": "压制", "actions": 3, "depth": "mid"},
-	"fast": {"name": "正手快攻", "type": "fast", "zone": "near", "keyword": "抢攻", "actions": 3, "depth": "mid"},
+	"serve": {"name": "转不转发球", "type": "control", "zone": "far", "keyword": "发球", "actions": 5, "depth": "far"},
+	"short": {"name": "摆短", "type": "control", "zone": "near", "keyword": "短球", "actions": 5, "depth": "near"},
+	"long": {"name": "劈长", "type": "control", "zone": "far", "keyword": "长球", "actions": 5, "depth": "far"},
+	"loop": {"name": "前冲弧圈", "type": "spin", "zone": "mid", "keyword": "压制", "actions": 5, "depth": "mid"},
+	"fast": {"name": "正手快攻", "type": "fast", "zone": "near", "keyword": "抢攻", "actions": 5, "depth": "mid"},
 	"smash": {"name": "正手扣杀", "type": "counter", "zone": "mid", "keyword": "终结", "actions": 1, "depth": "mid", "finisher": true}
 }
+const HAND_ORDER := ["fast", "short", "long", "loop", "serve", "smash"]
 
 # ---------------------------------------------------------------- 状态
 var ui_enabled := true
@@ -67,16 +77,29 @@ var stat_pressed := 0
 var stat_chance := 0
 var stat_normal := 0
 
+# 回合流水（最近若干条）
+var rally_log: Array[String] = []
+var rally_log_color: Array[Color] = []
+# 当前高亮击球方
+var active_side := ""
+var active_row := -1
+var active_timer := 0.0
+
 # ---------------------------------------------------------------- 3D 节点
 var battle_camera: Camera3D
 var ball_node: MeshInstance3D
+var ball_material: StandardMaterial3D
 var bomb_node: MeshInstance3D
 var tokens := {"player": [null, null, null], "enemy": [null, null, null]}
 var token_labels := {"player": [null, null, null], "enemy": [null, null, null]}
 var floaters: Array = []
 var status_label: Label
-var ball_vis_x := 0.0
+var log_label: Label
 var bomb_vis_x := 0.0
+# 球飞行补间
+var ball_from := Vector3.ZERO
+var ball_to := Vector3.ZERO
+var ball_t := 1.0
 
 
 func _ready() -> void:
@@ -99,6 +122,11 @@ func restart() -> void:
 	stat_normal = 0
 	last_word = "开局发球"
 	end_reason = ""
+	rally_log.clear()
+	rally_log_color.clear()
+	active_side = ""
+	active_row = -1
+	active_timer = 0.0
 	for side in ["player", "enemy"]:
 		for row in range(ROWS):
 			board[side][row] = null
@@ -161,6 +189,9 @@ func _exchange() -> void:
 		return
 
 	var opp := "player" if side == "enemy" else "enemy"
+	active_side = side
+	active_row = int(unit["row"])
+	active_timer = 0.6
 
 	# 终结机会球：一板打死，推两格
 	if bool(c.get("finisher", false)) and ball_quality == "chance":
@@ -168,7 +199,8 @@ func _exchange() -> void:
 		kills += 1
 		_push_bomb(opp, 2)
 		last_word = "得分！一板打死"
-		_floater(_slot_pos(opp, int(unit["row"])), last_word, "#fbbf24")
+		_add_log("%s %s 一板打死！推炸弹 2 格" % [_side_text(side), String(c["name"])], WORD_COLORS["得分"])
+		_floater(_slot_pos(opp, int(unit["row"])), last_word, WORD_COLORS["得分"])
 		_after_point()
 		_exit_if_empty(unit)
 		return
@@ -198,9 +230,14 @@ func _exchange() -> void:
 	ball_last_type = ctype
 	exchanges += 1
 	last_word = word
-	_floater(_slot_pos(side, int(unit["row"])), word, TYPE_COLORS[ctype])
+	# 流水：我方 弧圈 压制 → 敌方 接
+	var opp_unit = _find_receiver(opp)
+	var opp_name := String(opp_unit["name"]) if opp_unit != null else "空台"
+	_add_log("%s %s %s → %s %s" % [
+		_side_text(side), String(c["name"]), word, _side_text(opp), opp_name],
+		WORD_COLORS.get(word, WORD_COLORS["相持"]))
 	if new_quality == "chance":
-		_floater(_slot_pos(opp, _depth_row(ball_depth)), "机会球", "#ff8fa3")
+		_add_log("  ↳ 机会球，等终结招式出手", WORD_COLORS["机会球"])
 
 
 func _find_receiver(side: String):
@@ -220,7 +257,8 @@ func _drop_point(side: String, reason := "空路失守") -> void:
 	# 失守方向：炸弹朝失守方推一格
 	_push_bomb(side, 1)
 	last_word = reason
-	_floater(_slot_pos(side, _depth_row(ball_depth)), "失守", "#ef4444")
+	_add_log("%s %s，炸弹推 1 格" % [_side_text(side), reason], WORD_COLORS["失守"])
+	_floater(_slot_pos(side, _depth_row(ball_depth)), "失守", WORD_COLORS["失守"])
 	_after_point()
 
 
@@ -251,6 +289,18 @@ func _exit_if_empty(unit: Dictionary) -> void:
 		board[String(unit["side"])][int(unit["row"])] = null
 
 
+func _side_text(side: String) -> String:
+	return "我方" if side == "player" else "敌方"
+
+
+func _add_log(text: String, color: Color) -> void:
+	rally_log.append(text)
+	rally_log_color.append(color)
+	if rally_log.size() > MAX_LOG:
+		rally_log.pop_front()
+		rally_log_color.pop_front()
+
+
 # ---------------------------------------------------------------- 视觉搭建
 func _build_world() -> void:
 	var world := Node3D.new()
@@ -277,6 +327,15 @@ func _build_world() -> void:
 	frame.position = Vector3(0.0, -0.18, 0.0)
 	world.add_child(frame)
 
+	# 中线
+	var net := MeshInstance3D.new()
+	var net_box := BoxMesh.new()
+	net_box.size = Vector3(0.06, 0.5, 2.2)
+	net.mesh = net_box
+	net.material_override = _material(Color("#3b4a5c"))
+	net.position = Vector3(0.0, 0.25, 0.0)
+	world.add_child(net)
+
 	# 6 个槽位
 	for side in ["player", "enemy"]:
 		for row in range(ROWS):
@@ -295,7 +354,8 @@ func _build_world() -> void:
 	ball_mesh.radius = 0.13
 	ball_mesh.height = 0.26
 	ball_node.mesh = ball_mesh
-	ball_node.material_override = _material(Color("#f8fafc"), true)
+	ball_material = _material(Color("#f8fafc"), true)
+	ball_node.material_override = ball_material
 	ball_node.position = Vector3(0.0, 0.45, 0.0)
 	world.add_child(ball_node)
 
@@ -313,11 +373,50 @@ func _build_world() -> void:
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+
 	status_label = Label.new()
 	status_label.position = Vector2(16, 16)
 	status_label.add_theme_font_size_override("font_size", 18)
 	status_label.add_theme_color_override("font_color", Color("#e2e8f0"))
 	layer.add_child(status_label)
+
+	log_label = Label.new()
+	log_label.position = Vector2(16, 56)
+	log_label.size = Vector2(430, 220)
+	log_label.add_theme_font_size_override("font_size", 15)
+	log_label.add_theme_color_override("font_color", Color("#cbd5e1"))
+	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	layer.add_child(log_label)
+
+	# 底部手牌：点一下把牌摆到我方对应站位（验证版无费用）
+	var hand_bar := HBoxContainer.new()
+	hand_bar.position = Vector2(300, 636)
+	hand_bar.add_theme_constant_override("separation", 10)
+	layer.add_child(hand_bar)
+	for card_id in HAND_ORDER:
+		var c: Dictionary = CARDS[card_id]
+		var btn := Button.new()
+		btn.text = "%s·%s" % [String(c["keyword"]), String(c["name"])]
+		btn.custom_minimum_size = Vector2(150, 44)
+		btn.add_theme_font_size_override("font_size", 14)
+		btn.pressed.connect(_on_hand_card.bind(String(card_id)))
+		hand_bar.add_child(btn)
+
+	var restart_btn := Button.new()
+	restart_btn.text = "重开"
+	restart_btn.custom_minimum_size = Vector2(80, 44)
+	restart_btn.position = Vector2(16, 636)
+	restart_btn.pressed.connect(restart)
+	layer.add_child(restart_btn)
+
+
+func _on_hand_card(card_id: String) -> void:
+	if phase != "battle":
+		return
+	var c: Dictionary = CARDS[card_id]
+	var row := ROW_KEYS.find(String(c["zone"]))
+	_deploy(card_id, "player", row)
+	_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
 
 
 func _slot_pos(side: String, row: int) -> Vector3:
@@ -336,7 +435,6 @@ func _material(color: Color, emissive := false) -> StandardMaterial3D:
 
 
 func _refresh() -> void:
-	# 单位令牌：简化为球 + 头顶标签，随 board 同步
 	for side in ["player", "enemy"]:
 		for row in range(ROWS):
 			var unit = board[side][row]
@@ -366,26 +464,36 @@ func _refresh() -> void:
 				token_labels[side][row] = label
 			token.visible = true
 			token.position = _slot_pos(side, row) + Vector3(0.0, 0.3, 0.0)
-			token.material_override = _material(TYPE_COLORS[String(unit["type"])], true)
+			var is_active: bool = side == active_side and row == active_row and active_timer > 0.0
+			var mat := _material(TYPE_COLORS[String(unit["type"])], true)
+			mat.emission_energy_multiplier = 1.1 if is_active else 0.5
+			token.material_override = mat
+			token.scale = Vector3.ONE * (1.18 if is_active else 1.0)
 			label.visible = true
 			label.position = _slot_pos(side, row) + Vector3(0.0, 0.78, 0.0)
 			label.text = "%s·%s" % [String(unit["keyword"]), int(unit["actions"])]
 			label.modulate = TYPE_COLORS[String(unit["type"])]
 	if status_label != null:
-		status_label.text = "回合 %d  击杀 %d  失守 %d  炸弹格 %d ｜ %s" % [
-			exchanges, kills, drops, bomb_pos, last_word]
+		var q_text := {"normal": "相持球", "pressed": "压制球", "chance": "机会球"}
+		status_label.text = "回合 %d  击杀 %d  失守 %d  炸弹格 %d ｜ 轮到%s ｜ %s" % [
+			exchanges, kills, drops, bomb_pos, _side_text(ball_side), q_text.get(ball_quality, "相持球")]
+	if log_label != null:
+		var lines: Array[String] = []
+		for i in range(rally_log.size()):
+			lines.append(rally_log[i])
+		log_label.text = "\n".join(lines)
 
 
 func _floater(world_pos: Vector3, text: String, color: Color) -> void:
 	var label := Label3D.new()
 	label.text = text
-	label.font_size = 28
-	label.pixel_size = 0.011
+	label.font_size = 22
+	label.pixel_size = 0.009
 	label.outline_size = 10
 	label.outline_modulate = Color("#0b1220")
 	label.modulate = color
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.position = world_pos + Vector3(0.0, 1.0, 0.0)
+	label.position = world_pos + Vector3(0.0, 1.15, 0.0)
 	add_child(label)
 	floaters.append({"node": label, "life": 1.0})
 
@@ -393,17 +501,38 @@ func _floater(world_pos: Vector3, text: String, color: Color) -> void:
 func _process(delta: float) -> void:
 	if auto_tick:
 		tick(delta)
-	# 球平滑飞向当前回球侧对应落点
+
+	if active_timer > 0.0:
+		active_timer -= delta
+
+	# 球沿弧线飞向当前回球方落点
 	var target_row := _depth_row(ball_depth)
-	var sign := -1.0 if ball_side == "player" else 1.0
-	var target_x := sign * float(ROW_X[ROW_KEYS[target_row]])
-	ball_vis_x = move_toward(ball_vis_x, target_x, delta * 6.0)
+	var target := _slot_pos(ball_side, target_row)
+	if ball_t >= 1.0:
+		ball_from = ball_node.position if ball_node != null else Vector3.ZERO
+		ball_to = target
+		ball_t = 0.0
+	ball_t = minf(1.0, ball_t + delta / BALL_FLIGHT)
+	var arc := 0.5 if ball_quality == "chance" else 0.3
+	var pos: Vector3 = ball_from.lerp(ball_to, ball_t)
+	pos.y = 0.45 + sin(PI * ball_t) * arc
 	if ball_node != null:
-		ball_node.position = Vector3(ball_vis_x, 0.45, 0.0)
+		ball_node.position = pos
+	# 球色随质量
+	if ball_material != null:
+		var ball_col := Color("#f8fafc")
+		if ball_quality == "pressed":
+			ball_col = Color("#4cc9f0")
+		elif ball_quality == "chance":
+			ball_col = Color("#ff8fa3")
+		ball_material.albedo_color = ball_col
+		ball_material.emission = ball_col
+
 	# 炸弹滑向离散格
 	bomb_vis_x = move_toward(bomb_vis_x, float(bomb_pos), delta * 4.0)
 	if bomb_node != null:
 		bomb_node.position = Vector3(bomb_vis_x, 0.3, 0.0)
+
 	# 跳字衰减
 	for i in range(floaters.size() - 1, -1, -1):
 		var f: Dictionary = floaters[i]

@@ -57,5 +57,11 @@ func _run() -> void:
 	assert(int(battle.bomb_pos) == bomb_before + 2, "击杀推炸弹两格（朝敌方半场）")
 	print("终结门槛单测通过：普通球不出手，机会球一板打死推 2 格")
 
+	# 手牌部署：点扣杀摆到我方中台
+	battle.restart()
+	battle._on_hand_card("smash")
+	var mid = battle.board["player"][1]
+	assert(mid != null && String(mid["card"]) == "smash", "手牌可部署到我方对应站位")
+
 	battle.queue_free()
 	quit()
