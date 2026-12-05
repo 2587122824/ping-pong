@@ -169,6 +169,11 @@ var bomb_cooldown := 0.0
 # 炸弹视觉位置（缓动用，避免每次推力直接瞬移）
 var bomb_vis_x := 0.0
 var bomb_vis_z := 0.0
+# 炸弹出场降临动画进度 0→1（1 为落定）；重生 / 开局从上方缓降
+var bomb_spawn_t := 1.0
+const BOMB_SPAWN_DUR := 0.6
+const BOMB_REST_Y := 0.42
+const BOMB_DROP_HEIGHT := 2.4
 var last_tick_sec := -1
 
 var hand: Array = []
@@ -317,6 +322,7 @@ func restart() -> void:
 	bomb_cooldown = 0.0
 	bomb_vis_x = 0.0
 	bomb_vis_z = 0.0
+	bomb_spawn_t = 0.0
 	last_tick_sec = -1
 	hand = []
 	draw_pile = []
@@ -635,9 +641,20 @@ func _update_bomb_visual(delta: float) -> void:
 	bomb_vis_x = move_toward(bomb_vis_x, target_x, delta * 10.0)
 	var target_z: float = LANE_Z[_dominant_lane()]
 	bomb_vis_z = move_toward(bomb_vis_z, target_z, delta * 4.0)
+	# 降临动画：从上方缓降落地，由小放大（缓出三次方）
+	if bomb_cooldown <= 0.0 and bomb_spawn_t < 1.0:
+		bomb_spawn_t = minf(1.0, bomb_spawn_t + delta / BOMB_SPAWN_DUR)
+	var ease := 1.0 - pow(1.0 - bomb_spawn_t, 3.0)
+	var drop_y := lerpf(BOMB_REST_Y + BOMB_DROP_HEIGHT, BOMB_REST_Y, ease)
+	var base_scale := lerpf(0.35, 1.0, ease)
 	if bomb_node != null:
 		bomb_node.visible = bomb_cooldown <= 0.0
-		bomb_node.position = Vector3(bomb_vis_x, 0.42, bomb_vis_z)
+		bomb_node.position = Vector3(bomb_vis_x, drop_y, bomb_vis_z)
+		var pulse := 1.0
+		if bomb_cooldown <= 0.0 and bomb_timer <= 2.0:
+			pulse = 1.0 + 0.12 * sin(Time.get_ticks_msec() * 0.012)
+		var s := base_scale * pulse
+		bomb_node.scale = Vector3(s, s, s)
 	if bomb_cooldown <= 0.0:
 		_spawn_trail_puff()
 	_update_bomb_countdown()
@@ -664,11 +681,6 @@ func _update_bomb_countdown() -> void:
 	elif remain <= 4.0:
 		col = Color("#fbbf24")
 	bomb_label.modulate = col
-	# 最后 2 秒球体轻微脉冲跳动
-	var pulse := 1.0
-	if remain <= 2.0:
-		pulse = 1.0 + 0.12 * sin(Time.get_ticks_msec() * 0.012)
-	bomb_node.scale = Vector3(pulse, pulse, pulse)
 	# 球体自发光随临爆升温转红
 	if bomb_material != null:
 		bomb_material.emission_enabled = true
@@ -697,6 +709,7 @@ func _step(delta: float) -> void:
 		if bomb_cooldown <= 0.0:
 			bomb_cooldown = 0.0
 			bomb_timer = _bomb_timer_target()
+			bomb_spawn_t = 0.0
 			_log("新炸弹放到中线，双方重新推球")
 	else:
 		bomb_timer = bomb_timer - delta
@@ -1218,6 +1231,8 @@ func _play_sfx(kind: String) -> void:
 		player = AudioStreamPlayer.new()
 		add_child(player)
 		sfx_players[kind] = player
+	if player.playing:
+		player.stop()
 	player.stream = _sfx_stream(kind)
 	player.play()
 
@@ -1235,9 +1250,25 @@ func _sfx_stream(kind: String) -> AudioStreamWAV:
 		"explode": samples = _sfx_boom(0.35)
 		"tick": samples = _sfx_tone(1250.0, 0.04, 0.16, "square")
 		"win": samples = _sfx_win()
+	# 起止加短淡入淡出包络，消除起音 / 收尾的爆音咔哒声
+	var n := samples.size()
+	if n > 0:
+		var attack := mini(int(rate * 0.006), n / 2)
+		var release := mini(int(rate * 0.012), n / 2)
+		for i in range(n):
+			var f := 1.0
+			if attack > 0 and i < attack:
+				f *= float(i + 1) / float(attack)
+			if release > 0 and i >= n - release:
+				f *= float(n - i) / float(release)
+			samples[i] = float(samples[i]) * f
 	var bytes := PackedByteArray()
 	for s in samples:
-		var v := clampi(int(round(float(s) * 32767.0)), -32768, 32767)
+		var fv := float(s)
+		if not is_finite(fv):
+			fv = 0.0
+		fv = clampf(fv, -1.0, 1.0)
+		var v := clampi(int(round(fv * 32767.0)), -32768, 32767)
 		bytes.append(v & 0xff)
 		bytes.append((v >> 8) & 0xff)
 	var stream := AudioStreamWAV.new()
@@ -1269,12 +1300,14 @@ func _sfx_hit(dur: float) -> Array:
 	var rate := 22050
 	var n := int(rate * dur)
 	var out: Array = []
+	var smoothed := 0.0
 	for i in range(n):
 		var t := float(i) / rate
 		var env := exp(-t * 22.0)
-		var noise := (randf() * 2.0 - 1.0) * 0.5
+		var raw := randf() * 2.0 - 1.0
+		smoothed = lerpf(smoothed, raw, 0.35)
 		var thump := sin(TAU * 180.0 * t) * 0.5
-		out.append((noise + thump) * 0.3 * env)
+		out.append((smoothed * 0.5 + thump) * 0.3 * env)
 	return out
 
 
@@ -1295,12 +1328,15 @@ func _sfx_boom(dur: float) -> Array:
 	var rate := 22050
 	var n := int(rate * dur)
 	var out: Array = []
+	var smoothed := 0.0
 	for i in range(n):
 		var t := float(i) / rate
 		var env := exp(-t * 7.0)
-		var noise := (randf() * 2.0 - 1.0) * 0.6
+		var raw := randf() * 2.0 - 1.0
+		# 一阶低通把白噪声磨成低沉轰鸣，避免成段刺耳杂音
+		smoothed = lerpf(smoothed, raw, 0.22)
 		var low := sin(TAU * 70.0 * t) * 0.5
-		out.append((noise + low) * 0.5 * env)
+		out.append((smoothed * 0.45 + low) * 0.5 * env)
 	return out
 
 
@@ -1892,10 +1928,7 @@ func _sync_board_visuals() -> void:
 				mat.emission = TYPE_COLORS[String(unit.type)] if unit != null else Color("#1d3550")
 				mat.emission_energy_multiplier = 0.22 if lane == dom_lane else 0.05
 
-	# 炸弹位置：沿 X 轴压到对应半场，纵向靠向主导路；颜色保持金属深色，不随半场切换
-	var bomb_x := bomb_vis_x
-	if bomb_node != null:
-		bomb_node.position = Vector3(bomb_x, 0.42, bomb_vis_z)
+	# 炸弹位置由 _update_bomb_visual 统一维护（含降临动画 Y / 缩放），此处不覆盖
 
 
 # 当前手牌类型是否克制该路任一敌方单位（倍率 >1）
