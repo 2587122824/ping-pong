@@ -1481,8 +1481,8 @@ func _build_world() -> void:
 	battle_camera = Camera3D.new()
 	battle_camera.fov = 42.0
 	world.add_child(battle_camera)
-	# 2.5D 斜视角：站在玩家一侧（−X）抬高，沿纵深（+X）看向棋盘中心，三路在画面上左右并排，类似 PvZ / 主流卡牌游戏
-	battle_camera.look_at_from_position(Vector3(0.0, 6.2, 4.6), Vector3(0.0, 0.0, 0.0), Vector3.UP)
+	# 2.5D 斜视角：沿三路轴侧向抬高看向棋盘中心，类似 PvZ / 主流卡牌游戏
+	battle_camera.look_at_from_position(Vector3(0.0, 5.5, 4.1), Vector3(0.0, 0.0, 0.0), Vector3.UP)
 	battle_camera.current = true
 
 	# 台面底座外框（深色木托）
@@ -1602,21 +1602,21 @@ func _build_world() -> void:
 	fuse.position = Vector3(0.0, 0.5, 0.0)
 	bomb_node.add_child(fuse)
 
-	# 炸弹脚下金色光环
+	# 炸弹脚下淡冷色底盘光（取代原先亮金色光环，避免抢眼）
 	var aura := MeshInstance3D.new()
-	var aura_ring := TorusMesh.new()
-	aura_ring.inner_radius = 0.52
-	aura_ring.outer_radius = 0.7
-	aura.mesh = aura_ring
+	var aura_disc := CylinderMesh.new()
+	aura_disc.top_radius = 0.5
+	aura_disc.bottom_radius = 0.56
+	aura_disc.height = 0.02
+	aura.mesh = aura_disc
 	var aura_mat := StandardMaterial3D.new()
-	aura_mat.albedo_color = Color(1.0, 0.85, 0.3, 0.7)
+	aura_mat.albedo_color = Color(0.42, 0.58, 0.74, 0.16)
 	aura_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	aura_mat.emission_enabled = true
-	aura_mat.emission = Color(1.0, 0.78, 0.25)
-	aura_mat.emission_energy_multiplier = 0.9
+	aura_mat.emission = Color(0.3, 0.46, 0.62)
+	aura_mat.emission_energy_multiplier = 0.25
 	aura.material_override = aura_mat
-	aura.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	aura.position = Vector3(0.0, 0.08, 0.0)
+	aura.position = Vector3(0.0, 0.05, 0.0)
 	bomb_node.add_child(aura)
 
 	# 左右方向小箭头（提示拔河推力方向）
