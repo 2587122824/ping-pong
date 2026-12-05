@@ -1619,19 +1619,6 @@ func _build_world() -> void:
 	aura.position = Vector3(0.0, 0.05, 0.0)
 	bomb_node.add_child(aura)
 
-	# 左右方向小箭头（提示拔河推力方向）
-	for dir in [-1, 1]:
-		var arrow := MeshInstance3D.new()
-		var cone := CylinderMesh.new()
-		cone.top_radius = 0.0
-		cone.bottom_radius = 0.09
-		cone.height = 0.24
-		arrow.mesh = cone
-		arrow.material_override = _material(Color("#f4f8ff"), true)
-		arrow.position = Vector3(0.58 * dir, 0.0, 0.0)
-		arrow.rotation_degrees = Vector3(0.0, 0.0, 90.0 * dir)
-		bomb_node.add_child(arrow)
-
 	# 头顶倒计时标签：剩余引爆时间 + 临爆变色/脉冲
 	bomb_label = Label3D.new()
 	bomb_label.position = Vector3(0.0, 0.95, 0.0)
