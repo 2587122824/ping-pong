@@ -54,6 +54,8 @@ const HAND_ORDER := ["fast", "short", "long", "loop", "serve", "smash"]
 # ---------------------------------------------------------------- 状态
 var ui_enabled := true
 var auto_tick := true
+# true = 轮到我方时等待玩家点牌出手；false = 我方也由计时器自动打（探针/演示用）
+var player_manual := true
 var phase := "deploy"
 var battle_time := 0.0
 var rally_timer := 0.0
@@ -95,6 +97,8 @@ var token_labels := {"player": [null, null, null], "enemy": [null, null, null]}
 var floaters: Array = []
 var status_label: Label
 var log_label: Label
+var start_button: Button
+var hand_buttons: Dictionary = {}
 var bomb_vis_x := 0.0
 # 球飞行补间
 var ball_from := Vector3.ZERO
@@ -110,7 +114,7 @@ func _ready() -> void:
 
 
 func restart() -> void:
-	phase = "battle"
+	phase = "deploy"
 	battle_time = 0.0
 	rally_timer = 0.0
 	bomb_pos = 0
@@ -120,7 +124,7 @@ func restart() -> void:
 	stat_pressed = 0
 	stat_chance = 0
 	stat_normal = 0
-	last_word = "开局发球"
+	last_word = "布阵中"
 	end_reason = ""
 	rally_log.clear()
 	rally_log_color.clear()
@@ -132,11 +136,22 @@ func restart() -> void:
 			board[side][row] = null
 	_deploy_opening()
 	_serve()
+	_add_log("布置我方阵容，摆好后点「开始对打」", Color("#e2e8f0"))
 	if ui_enabled:
 		_refresh()
 
 
-# 固定开场布阵（验证版自动摆好，便于直接看对拉）
+# 进入正式对打（玩家点开始按钮，或探针直接调用）
+func _start_battle() -> void:
+	if phase != "deploy":
+		return
+	phase = "battle"
+	rally_timer = 0.0
+	_add_log("开始对打！", Color("#fbbf24"))
+	_refresh()
+
+
+# 固定开场布阵：敌方自动摆一套；我方给一套默认阵，玩家可点手牌替换
 func _deploy_opening() -> void:
 	_deploy("serve", "player", 2)
 	_deploy("loop", "player", 1)
@@ -166,6 +181,9 @@ func _serve() -> void:
 func tick(delta: float) -> void:
 	if phase != "battle":
 		return
+	# 轮到我方且为手动模式：不自动推进，等玩家点牌
+	if ball_side == "player" and player_manual:
+		return
 	var step := minf(delta, 0.1)
 	rally_timer += step
 	battle_time += step
@@ -180,8 +198,34 @@ func _exchange() -> void:
 	if receiver == null:
 		_drop_point(side)
 		return
-	var unit: Dictionary = receiver
-	var card_id := String(unit["card"])
+	_resolve_hit(side, receiver, String(receiver["card"]))
+
+
+# 玩家主动出手：点选一张手牌回球
+func _player_play(card_id: String) -> void:
+	if phase != "battle" or ball_side != "player":
+		return
+	var c: Dictionary = CARDS[card_id]
+	var recv_row := _depth_row(ball_depth)
+	# 来球落在哪一排，就由那一排的单位接；选牌站位必须对得上
+	if ROW_KEYS.find(String(c["zone"])) != recv_row:
+		_add_log("来球落在%s，要选对应%s的招式接" % [ROW_NAMES[ROW_KEYS[recv_row]], ROW_NAMES[ROW_KEYS[recv_row]]], WORD_COLORS["勉强"])
+		return
+	var unit = board["player"][recv_row]
+	if unit == null:
+		_add_log("我方 %s 站位无人，接球失守" % ROW_NAMES[String(c["zone"])], WORD_COLORS["失守"])
+		_drop_point("player", "空路失守")
+		return
+	if int(unit["actions"]) <= 0:
+		_add_log("我方 %s 已无出手次数" % ROW_NAMES[String(c["zone"])], WORD_COLORS["失守"])
+		return
+	if bool(c.get("finisher", false)) and ball_quality != "chance":
+		_add_log("%s 需要机会球才能出手" % String(c["name"]), WORD_COLORS["机会球"])
+		return
+	_resolve_hit("player", unit, card_id)
+
+
+func _resolve_hit(side: String, unit: Dictionary, card_id: String) -> void:
 	var c: Dictionary = CARDS[card_id]
 	# 终结招式门槛：只有机会球才能出手
 	if bool(c.get("finisher", false)) and ball_quality != "chance":
@@ -388,7 +432,7 @@ func _build_ui() -> void:
 	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layer.add_child(log_label)
 
-	# 底部手牌：点一下把牌摆到我方对应站位（验证版无费用）
+	# 底部手牌：布阵阶段摆到我方站位；对打阶段轮到我方时点选出手
 	var hand_bar := HBoxContainer.new()
 	hand_bar.position = Vector2(300, 636)
 	hand_bar.add_theme_constant_override("separation", 10)
@@ -401,6 +445,7 @@ func _build_ui() -> void:
 		btn.add_theme_font_size_override("font_size", 14)
 		btn.pressed.connect(_on_hand_card.bind(String(card_id)))
 		hand_bar.add_child(btn)
+		hand_buttons[String(card_id)] = btn
 
 	var restart_btn := Button.new()
 	restart_btn.text = "重开"
@@ -409,14 +454,31 @@ func _build_ui() -> void:
 	restart_btn.pressed.connect(restart)
 	layer.add_child(restart_btn)
 
+	start_button = Button.new()
+	start_button.text = "开始对打"
+	start_button.custom_minimum_size = Vector2(120, 44)
+	start_button.position = Vector2(110, 636)
+	start_button.add_theme_font_size_override("font_size", 16)
+	start_button.pressed.connect(_start_battle)
+	layer.add_child(start_button)
+
 
 func _on_hand_card(card_id: String) -> void:
+	if phase == "deploy":
+		# 布阵：替换我方对应站位
+		var c: Dictionary = CARDS[card_id]
+		var row := ROW_KEYS.find(String(c["zone"]))
+		_deploy(card_id, "player", row)
+		_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
+		_refresh()
+		return
 	if phase != "battle":
 		return
-	var c: Dictionary = CARDS[card_id]
-	var row := ROW_KEYS.find(String(c["zone"]))
-	_deploy(card_id, "player", row)
-	_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
+	# 对打：轮到我方才允许出手
+	if ball_side != "player":
+		_add_log("轮到敌方回球，稍候", WORD_COLORS["相持"])
+		return
+	_player_play(card_id)
 
 
 func _slot_pos(side: String, row: int) -> Vector3:
@@ -475,13 +537,30 @@ func _refresh() -> void:
 			label.modulate = TYPE_COLORS[String(unit["type"])]
 	if status_label != null:
 		var q_text := {"normal": "相持球", "pressed": "压制球", "chance": "机会球"}
-		status_label.text = "回合 %d  击杀 %d  失守 %d  炸弹格 %d ｜ 轮到%s ｜ %s" % [
-			exchanges, kills, drops, bomb_pos, _side_text(ball_side), q_text.get(ball_quality, "相持球")]
+		if phase == "deploy":
+			status_label.text = "布阵中 ｜ 点下方手牌替换我方站位，摆好后点「开始对打」"
+		elif phase == "won":
+			status_label.text = "胜利！%s" % end_reason
+		elif phase == "lost":
+			status_label.text = "失利 ｜ %s" % end_reason
+		else:
+			var turn_text := "轮到你出手：点下方手牌回球" if ball_side == "player" else "敌方回球中…"
+			status_label.text = "回合 %d  击杀 %d  失守 %d  炸弹格 %d ｜ %s ｜ %s" % [
+				exchanges, kills, drops, bomb_pos, turn_text, q_text.get(ball_quality, "相持球")]
 	if log_label != null:
 		var lines: Array[String] = []
 		for i in range(rally_log.size()):
 			lines.append(rally_log[i])
 		log_label.text = "\n".join(lines)
+
+	# 按钮可用性：布阵可摆牌；对打仅我方回合可出手
+	var hand_enabled := phase == "deploy" or (phase == "battle" and ball_side == "player")
+	for card_id in hand_buttons:
+		var btn: Button = hand_buttons[card_id]
+		if btn != null:
+			btn.disabled = not hand_enabled
+	if start_button != null:
+		start_button.visible = phase == "deploy"
 
 
 func _floater(world_pos: Vector3, text: String, color: Color) -> void:

@@ -17,9 +17,11 @@ func _run() -> void:
 	var battle: Variant = scene.instantiate()
 	battle.ui_enabled = false
 	battle.auto_tick = false
+	battle.player_manual = false
 	root.add_child(battle)
 	await process_frame
 	battle.restart()
+	battle._start_battle()
 
 	var steps := 0
 	while String(battle.phase) == "battle" and steps < int(MAX_SECONDS / STEP):
@@ -62,6 +64,18 @@ func _run() -> void:
 	battle._on_hand_card("smash")
 	var mid = battle.board["player"][1]
 	assert(mid != null && String(mid["card"]) == "smash", "手牌可部署到我方对应站位")
+
+	# 手动回合：轮到我方时点对应站位牌出手，球打回敌方
+	battle.restart()
+	battle._start_battle()
+	battle.player_manual = true
+	battle.ball_side = "player"
+	battle.ball_quality = "normal"
+	battle.ball_depth = "mid"
+	battle.ball_last_type = "fast"
+	battle._player_play("loop")
+	assert(String(battle.ball_side) == "enemy", "我方出手后球回到敌方")
+	assert(int(battle.exchanges) == 1, "记一次来回")
 
 	battle.queue_free()
 	quit()
