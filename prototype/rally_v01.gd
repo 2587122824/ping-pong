@@ -99,6 +99,9 @@ var status_label: Label
 var log_label: Label
 var start_button: Button
 var hand_buttons: Dictionary = {}
+var hand_bar: HBoxContainer
+var action_bar: HBoxContainer
+var action_buttons: Array[Button] = []
 var bomb_vis_x := 0.0
 # 球飞行补间
 var ball_from := Vector3.ZERO
@@ -199,30 +202,6 @@ func _exchange() -> void:
 		_drop_point(side)
 		return
 	_resolve_hit(side, receiver, String(receiver["card"]))
-
-
-# 玩家主动出手：点选一张手牌回球
-func _player_play(card_id: String) -> void:
-	if phase != "battle" or ball_side != "player":
-		return
-	var c: Dictionary = CARDS[card_id]
-	var recv_row := _depth_row(ball_depth)
-	# 来球落在哪一排，就由那一排的单位接；选牌站位必须对得上
-	if ROW_KEYS.find(String(c["zone"])) != recv_row:
-		_add_log("来球落在%s，要选对应%s的招式接" % [ROW_NAMES[ROW_KEYS[recv_row]], ROW_NAMES[ROW_KEYS[recv_row]]], WORD_COLORS["勉强"])
-		return
-	var unit = board["player"][recv_row]
-	if unit == null:
-		_add_log("我方 %s 站位无人，接球失守" % ROW_NAMES[String(c["zone"])], WORD_COLORS["失守"])
-		_drop_point("player", "空路失守")
-		return
-	if int(unit["actions"]) <= 0:
-		_add_log("我方 %s 已无出手次数" % ROW_NAMES[String(c["zone"])], WORD_COLORS["失守"])
-		return
-	if bool(c.get("finisher", false)) and ball_quality != "chance":
-		_add_log("%s 需要机会球才能出手" % String(c["name"]), WORD_COLORS["机会球"])
-		return
-	_resolve_hit("player", unit, card_id)
 
 
 func _resolve_hit(side: String, unit: Dictionary, card_id: String) -> void:
@@ -432,8 +411,8 @@ func _build_ui() -> void:
 	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	layer.add_child(log_label)
 
-	# 底部手牌：布阵阶段摆到我方站位；对打阶段轮到我方时点选出手
-	var hand_bar := HBoxContainer.new()
+	# 部署阶段手牌栏：点牌摆到我方对应站位
+	hand_bar = HBoxContainer.new()
 	hand_bar.position = Vector2(300, 636)
 	hand_bar.add_theme_constant_override("separation", 10)
 	layer.add_child(hand_bar)
@@ -446,6 +425,19 @@ func _build_ui() -> void:
 		btn.pressed.connect(_on_hand_card.bind(String(card_id)))
 		hand_bar.add_child(btn)
 		hand_buttons[String(card_id)] = btn
+
+	# 对局阶段操作栏：直接点我方三排单位接球
+	action_bar = HBoxContainer.new()
+	action_bar.position = Vector2(360, 636)
+	action_bar.add_theme_constant_override("separation", 14)
+	layer.add_child(action_bar)
+	for row in range(ROWS):
+		var ab := Button.new()
+		ab.custom_minimum_size = Vector2(180, 44)
+		ab.add_theme_font_size_override("font_size", 15)
+		ab.pressed.connect(_player_play_row.bind(row))
+		action_bar.add_child(ab)
+		action_buttons.append(ab)
 
 	var restart_btn := Button.new()
 	restart_btn.text = "重开"
@@ -464,21 +456,37 @@ func _build_ui() -> void:
 
 
 func _on_hand_card(card_id: String) -> void:
-	if phase == "deploy":
-		# 布阵：替换我方对应站位
-		var c: Dictionary = CARDS[card_id]
-		var row := ROW_KEYS.find(String(c["zone"]))
-		_deploy(card_id, "player", row)
-		_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
-		_refresh()
+	if phase != "deploy":
 		return
-	if phase != "battle":
+	# 布阵：替换我方对应站位
+	var c: Dictionary = CARDS[card_id]
+	var row := ROW_KEYS.find(String(c["zone"]))
+	_deploy(card_id, "player", row)
+	_add_log("我方摆出 %s（%s）" % [String(c["name"]), ROW_NAMES[String(c["zone"])]], TYPE_COLORS[String(c["type"])])
+	_refresh()
+
+
+# 对局：点我方某一排单位接球
+func _player_play_row(row: int) -> void:
+	if phase != "battle" or ball_side != "player":
 		return
-	# 对打：轮到我方才允许出手
-	if ball_side != "player":
-		_add_log("轮到敌方回球，稍候", WORD_COLORS["相持"])
+	var recv_row := _depth_row(ball_depth)
+	if row != recv_row:
+		_add_log("来球落在%s，点那一排接" % ROW_NAMES[ROW_KEYS[recv_row]], WORD_COLORS["勉强"])
 		return
-	_player_play(card_id)
+	var unit = board["player"][row]
+	if unit == null:
+		_add_log("我方 %s 站位无人，接球失守" % ROW_NAMES[ROW_KEYS[row]], WORD_COLORS["失守"])
+		_drop_point("player", "空路失守")
+		return
+	if int(unit["actions"]) <= 0:
+		_add_log("我方 %s 已无出手次数" % ROW_NAMES[ROW_KEYS[row]], WORD_COLORS["失守"])
+		return
+	var c: Dictionary = CARDS[String(unit["card"])]
+	if bool(c.get("finisher", false)) and ball_quality != "chance":
+		_add_log("%s 需要机会球才能出手" % String(c["name"]), WORD_COLORS["机会球"])
+		return
+	_resolve_hit("player", unit, String(unit["card"]))
 
 
 func _slot_pos(side: String, row: int) -> Vector3:
@@ -544,7 +552,7 @@ func _refresh() -> void:
 		elif phase == "lost":
 			status_label.text = "失利 ｜ %s" % end_reason
 		else:
-			var turn_text := "轮到你出手：点下方手牌回球" if ball_side == "player" else "敌方回球中…"
+			var turn_text := "轮到你：点高亮站位接球" if ball_side == "player" else "敌方回球中…"
 			status_label.text = "回合 %d  击杀 %d  失守 %d  炸弹格 %d ｜ %s ｜ %s" % [
 				exchanges, kills, drops, bomb_pos, turn_text, q_text.get(ball_quality, "相持球")]
 	if log_label != null:
@@ -553,14 +561,35 @@ func _refresh() -> void:
 			lines.append(rally_log[i])
 		log_label.text = "\n".join(lines)
 
-	# 按钮可用性：布阵可摆牌；对打仅我方回合可出手
-	var hand_enabled := phase == "deploy" or (phase == "battle" and ball_side == "player")
-	for card_id in hand_buttons:
-		var btn: Button = hand_buttons[card_id]
-		if btn != null:
-			btn.disabled = not hand_enabled
+	# 阶段化底部栏：布阵用手牌栏；对局用三排单位操作栏
+	var in_deploy := phase == "deploy"
+	if hand_bar != null:
+		hand_bar.visible = in_deploy
+	if action_bar != null:
+		action_bar.visible = not in_deploy
 	if start_button != null:
-		start_button.visible = phase == "deploy"
+		start_button.visible = in_deploy
+
+	var recv_row := _depth_row(ball_depth)
+	var my_turn := phase == "battle" and ball_side == "player"
+	for row in range(ROWS):
+		if row >= action_buttons.size():
+			continue
+		var ab: Button = action_buttons[row]
+		if ab == null:
+			continue
+		var unit = board["player"][row]
+		if unit == null:
+			ab.text = "%s｜空台" % ROW_NAMES[ROW_KEYS[row]]
+			ab.disabled = true
+			continue
+		var c: Dictionary = CARDS[String(unit["card"])]
+		var is_target: bool = row == recv_row
+		ab.text = "%s｜%s·%d" % [ROW_NAMES[ROW_KEYS[row]], String(unit["keyword"]), int(unit["actions"])]
+		var no_actions := int(unit["actions"]) <= 0
+		var finisher_blocked := bool(c.get("finisher", false)) and ball_quality != "chance"
+		ab.disabled = not my_turn or not is_target or no_actions or finisher_blocked
+		ab.modulate = Color("#fbbf24") if (my_turn and is_target) else Color("#94a3b8")
 
 
 func _floater(world_pos: Vector3, text: String, color: Color) -> void:

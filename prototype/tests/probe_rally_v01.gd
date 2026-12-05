@@ -73,7 +73,7 @@ func _run() -> void:
 	battle.ball_quality = "normal"
 	battle.ball_depth = "mid"
 	battle.ball_last_type = "fast"
-	battle._player_play("loop")
+	battle._player_play_row(1)
 	assert(String(battle.ball_side) == "enemy", "我方出手后球回到敌方")
 	assert(int(battle.exchanges) == 1, "记一次来回")
 
